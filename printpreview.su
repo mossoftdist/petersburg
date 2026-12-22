@@ -1,0 +1,359 @@
+$once
+$include "petersburg.su"
+$include "filedialog.su"
+$include "../libs/strings.su"
+
+# Paper dimensions in PDF points, and the corresponding CUPS media option.
+pp_paper(r): index landscape [
+    vec(r): ""
+    set(w): 595
+    set(h): 842
+    set(media): "iso_a4_210x297mm"
+    if(_): {index = 1} [
+        set(w): 842
+        set(h): 1191
+        set(media): "iso_a3_297x420mm"
+    ]
+    elif(_): {index = 2} [
+        set(w): 420
+        set(h): 595
+        set(media): "iso_a5_148x210mm"
+    ]
+    elif(_): {index = 3} [
+        set(w): 612
+        set(h): 792
+        set(media): "na_letter_8.5x11in"
+    ]
+    elif(_): {index = 4} [
+        set(w): 612
+        set(h): 1008
+        set(media): "na_legal_8.5x14in"
+    ]
+    if(_): landscape [
+        set(tmp): w
+        set(w): h
+        set(h): tmp
+    ]
+    push(_): r w
+    push(_): r h
+    push(_): r media
+]
+
+# Content box [x y width height scale] inside the sheet's 36-point margins.
+pp_content(r): box [
+    at(x): box 0
+    at(y): box 1
+    at(scale): box 2
+    at(w): box 3
+    at(h): box 4
+    vec(r): ""
+    push(_): r {x + 36 * scale}
+    push(_): r {y + 36 * scale}
+    push(_): r {(w - 72) * scale}
+    push(_): r {(h - 72) * scale}
+    push(_): r scale
+]
+
+pp_pdf_document(r): streams w h [
+    vec(objects): ""
+    push(_): objects "<< /Type /Catalog /Pages 2 0 R >>"
+    len(n): streams
+    str_from_int(count): n
+    vec(kids): ""
+    set(i): 0
+    while(_): {i < n} [
+        str_from_int(page): {3 + 2 * i}
+        concat(kid): page " 0 R"
+        push(_): kids kid
+        set(i): {i + 1}
+    ]
+    str_join(links): kids " "
+    concat(tree): "<< /Type /Pages /Kids [" links "] /Count " count " >>"
+    push(_): objects tree
+    str_from_int(ws): w
+    str_from_int(hs): h
+    set(i): 0
+    while(_): {i < n} [
+        at(stream): streams i
+        str_from_int(content): {4 + i * 2}
+        concat(page): "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " ws " " hs "] /Contents " content " 0 R /Resources << >> >>"
+        push(_): objects page
+        len(bytes): stream
+        str_from_int(size): bytes
+        concat(body): "<< /Length " size " >>\nstream\n" stream "endstream"
+        push(_): objects body
+        set(i): {i + 1}
+    ]
+    vec(parts): ""
+    vec(offsets): ""
+    set(head): "%PDF-1.4\n"
+    push(_): parts head
+    len(offset): head
+    len(n): objects
+    set(i): 0
+    while(_): {i < n} [
+        str_from_int(os): offset
+        str_pad_left(os): os 10 "0"
+        concat(entry): os " 00000 n \n"
+        push(_): offsets entry
+        at(obj): objects i
+        str_from_int(id): {i + 1}
+        concat(part): id " 0 obj\n" obj "\nendobj\n"
+        push(_): parts part
+        len(bytes): part
+        set(offset): {offset + bytes}
+        set(i): {i + 1}
+    ]
+    str_from_int(size): {n + 1}
+    str_from_int(xref): offset
+    str_join(entries): offsets ""
+    concat(tail): "xref\n0 " size "\n0000000000 65535 f \n" entries "trailer\n<< /Size " size " /Root 1 0 R >>\nstartxref\n" xref "\n%%EOF\n"
+    push(_): parts tail
+    str_join(r): parts ""
+]
+
+# The application supplies pp_layout(box), a vector with an entry per page,
+# and pp_render(canvas, box, page), which draws that entry on the preview.
+pp_draw_page(r): state page [
+    btget(canvas): state "canvas"
+    btget(box): state "box"
+    at(x): box 0
+    at(y): box 1
+    at(scale): box 2
+    at(w): box 3
+    at(h): box 4
+    canvasclear(_): canvas 13355979
+    canvasfill(_): canvas x y {w * scale} {h * scale} 16777215
+    pp_render(r): canvas box page
+]
+
+pp_show_page(r): state index [
+    btget(pages): state "pages"
+    len(n): pages
+    if(_): {index < 0} [ set(index): 0 ]
+    if(_): {index >= n} [ set(index): {n - 1} ]
+    btput(_): state "page" index
+    at(page): pages index
+    pp_draw_page(_): state page
+    btget(status): state "status"
+    str_from_int(current): {index + 1}
+    str_from_int(total): n
+    concat(text): "Page " current " of " total
+    settext(_): status text
+    set(r): 0
+]
+
+pp_reflow(r): state [
+    btget(paper): state "paper"
+    btget(landscape): state "landscape"
+    getindex(index): paper
+    btput(_): state "format" index
+    pp_paper(record): index landscape
+    at(w): record 0
+    at(h): record 1
+    at(media): record 2
+    set(scale): {540 / w}
+    if(_): {h * scale > 485} [ set(scale): {485 / h} ]
+    btget(canvas): state "canvas"
+    getwidth(cw): canvas
+    if(_): {cw < 550} [ set(cw): 620 ]
+    vec(box): ""
+    push(_): box {(cw - w * scale) / 2}
+    push(_): box 8
+    push(_): box scale
+    push(_): box w
+    push(_): box h
+    btput(_): state "box" box
+    btput(_): state "media" media
+    pp_layout(pages): box
+    btput(_): state "pages" pages
+    pp_show_page(r): state 0
+]
+
+pp_paper_changed(r): widget [
+    uilock(_):
+    set(state): pp_dialog?
+    if(_): {state != null} [
+        btget(paper): state "paper"
+        btget(busy): state "busy"
+        if(_): {paper = widget && busy = false} [ pp_reflow(_): state ]
+    ]
+    uiunlock(_):
+    set(r): 0
+]
+
+pp_page_button(r): widget [
+    uilock(_):
+    set(state): pp_dialog?
+    if(_): {state != null} [
+        btget(page): state "page"
+        btget(prev): state "prev"
+        btget(next): state "next"
+        btget(busy): state "busy"
+        if(_): {busy = false && widget = prev} [ pp_show_page(_): state {page - 1} ]
+        elif(_): {busy = false && widget = next} [ pp_show_page(_): state {page + 1} ]
+    ]
+    uiunlock(_):
+    set(r): 0
+]
+
+pp_close(r): widget [
+    uilock(_):
+    set(state): pp_dialog?
+    if(_): {state != null} [
+        btget(win): state "window"
+        btget(cancel): state "cancel"
+        btget(busy): state "busy"
+        if(_): {busy = false && (widget = win || widget = cancel)} [
+            set(pp_dialog): null!
+            setmodal(_): win false
+            destroy(_): win
+        ]
+    ]
+    uiunlock(_):
+    set(r): 0
+]
+
+pp_key(r): window key [
+    if(_): {key = 256} [ pp_close(_): window ]
+    set(r): 0
+]
+
+pp_print(r): widget [
+    set(r): 0
+    uilock(_):
+    set(state): pp_dialog?
+    if(_): {state = null} [ uiunlock(_): return(r): r ]
+    btget(button): state "print"
+    btget(busy): state "busy"
+    if(_): {button != widget || busy} [ uiunlock(_): return(r): r ]
+    btput(_): state "busy" true
+    btget(printer): state "printer"
+    getindex(target): printer
+    btget(paper): state "paper"
+    # Read the actual selected paper just before generating the job.
+    getindex(chosen): paper
+    btget(format): state "format" -1
+    if(_): {chosen != format} [ pp_reflow(_): state ]
+    btget(win): state "window"
+    btget(status): state "status"
+    set(path): ""
+    petersburg_print_needs_file(required):
+    set(save): {target <= 0 || required}
+    if(_): save [
+        btget(name): state "filename"
+        uiunlock(_):
+        getenv(os): "OS"
+        set(poll): ""
+        if(_): {os = "Moscow"} [ set(poll): "petersburg_poll_events" ]
+        pfd_open(path): "save" "Print to PDF" name "PDF files (*.pdf)|*.pdf" poll
+        uilock(_):
+        setmodal(_): win true
+    ]
+    if(_): {save = false || path != ""} [
+        pp_output(message): state target path
+        settext(_): status message
+    ]
+    btput(_): state "busy" false
+    uiunlock(_):
+]
+
+pp_output(r): state target path [
+    btget(canvas): state "canvas"
+    btget(box): state "box"
+    at(x): box 0
+    at(y): box 1
+    at(scale): box 2
+    at(w): box 3
+    at(h): box 4
+    btget(pages): state "pages"
+    btget(current): state "page"
+    vec(streams): ""
+    len(n): pages
+    set(i): 0
+    set(ok): true
+    while(_): {i < n && ok} [
+        at(page): pages i
+        pp_draw_page(_): state page
+        petersburg_get_canvas_pdf(stream): canvas x y scale w h
+        set(ok): {stream != null}
+        if(_): ok [ push(_): streams stream ]
+        set(i): {i + 1}
+    ]
+    pp_show_page(_): state current
+    set(r): "Could not generate PDF"
+    if(_): {ok = false} [ return(r): r ]
+    pp_pdf_document(pdf): streams w h
+    if(_): {path != ""} [
+        set(r): "Could not save PDF"
+        open_file(file): path "wb"
+        if(_): {file < 0} [ return(r): r ]
+        write_file(written): file pdf
+        close_file(closed): file
+        len(bytes): pdf
+        if(_): {written != bytes || closed != 0} [ return(r): r ]
+    ]
+    set(r): "PDF saved"
+    if(_): {target > 0} [
+        btget(printers): state "printers"
+        at(printer): printers target
+        btget(media): state "media"
+        petersburg_print_pdf(job): printer pdf media path
+        set(r): "Printer did not accept the job"
+        if(_): {job > 0} [ set(r): "Print job submitted" ]
+        elif(_): {path != ""} [ set(r): "PDF saved. The PDF viewer could not print to this printer." ]
+    ]
+]
+
+# Open a modal with the document's first page, A4 and Print to PDF selected.
+printpreview(r): filename landscape [
+    set(r): 0
+    set(state): pp_dialog?
+    if(_): {state != null} [ return(r): r ]
+    btree(state):
+    set(pp_dialog): state!
+    createwindow(win): "Print Preview" 660 680
+    combobox(paper): win "Paper: A4|Paper: A3|Paper: A5|Paper: Letter|Paper: Legal"
+    petersburg_get_printers(choices):
+    combobox(printer): win choices
+    str_split(printers): choices "|"
+    canvas(canvas_id): win
+    button(prev): win "Previous page"
+    button(next): win "Next page"
+    label(status): win ""
+    button(print_button): win "Print"
+    button(cancel): win "Close"
+    grid(_): paper 0 0 false
+    grid(_): printer 0 1 false
+    grid(_): canvas_id 1 2 true
+    grid(_): prev 2 0 false
+    grid(_): next 2 1 false
+    grid(_): status 3 2 false
+    grid(_): print_button 4 0 false
+    grid(_): cancel 4 1 false
+    setindex(_): paper 0
+    setindex(_): printer 0
+    btput(_): state "window" win
+    btput(_): state "paper" paper
+    btput(_): state "printer" printer
+    btput(_): state "printers" printers
+    btput(_): state "canvas" canvas_id
+    btput(_): state "prev" prev
+    btput(_): state "next" next
+    btput(_): state "status" status
+    btput(_): state "print" print_button
+    btput(_): state "cancel" cancel
+    btput(_): state "filename" filename
+    btput(_): state "landscape" landscape
+    btput(_): state "busy" false
+    on(_): paper "change" "pp_paper_changed"
+    on(_): prev "click" "pp_page_button"
+    on(_): next "click" "pp_page_button"
+    on(_): print_button "click" "pp_print"
+    on(_): cancel "click" "pp_close"
+    on(_): win "close" "pp_close"
+    on(_): win "key" "pp_key"
+    setmodal(_): win true
+    show(_): win
+    pp_reflow(_): state
+]
